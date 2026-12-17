@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 /**
  * Cards dealt into a grid on the wind (adapted from the "CardDeal" component).
@@ -48,8 +48,11 @@ type Props = {
   "aria-labelledby"?: string;
 };
 
-const SEG = 24; // strips per card, so the curl reads as one smooth bend
-const HALF = SEG / 2;
+// Strips per card, so the curl reads as one smooth bend. Every strip paints the whole face twice, so phones and
+// touch devices get far fewer: in flight the facets don't show, and it's what keeps them at full frame rate.
+const SEG_FINE = 24;
+const SEG_LITE = 10;
+const LITE_QUERY = "(max-width: 640px), (pointer: coarse)";
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
@@ -67,9 +70,9 @@ function Face({ card }: { card: DealCard }) {
 }
 
 /** One strip of a card: its slice of the face, and the next strip hinged on its far edge. */
-function Strip({ card, side, k }: { card: DealCard; side: 1 | -1; k: number }) {
-  const a = side > 0 ? 0.5 + k / SEG : 0.5 - (k + 1) / SEG;
-  const b = 1 - a - 1 / SEG;
+function Strip({ card, side, k, seg }: { card: DealCard; side: 1 | -1; k: number; seg: number }) {
+  const a = side > 0 ? 0.5 + k / seg : 0.5 - (k + 1) / seg;
+  const b = 1 - a - 1 / seg;
   // Each strip overlaps its neighbours by a pixel, so no hairline shows between them.
   const pct = (v: number) => `calc(${(v * 100).toFixed(3)}% - 1px)`;
   const turn =
@@ -80,7 +83,7 @@ function Strip({ card, side, k }: { card: DealCard; side: 1 | -1; k: number }) {
     <div
       className="cd-strip cd-3d"
       style={{
-        width: k === 0 ? `${100 / SEG}%` : "100%",
+        width: k === 0 ? `${100 / seg}%` : "100%",
         ...(side > 0
           ? { left: k === 0 ? "50%" : "100%", transformOrigin: "0 50%" }
           : { right: k === 0 ? "50%" : "100%", transformOrigin: "100% 50%" }),
@@ -90,16 +93,16 @@ function Strip({ card, side, k }: { card: DealCard; side: 1 | -1; k: number }) {
       <div
         className="cd-slice"
         style={{
-          left: `${(-a * SEG * 100).toFixed(3)}%`,
-          width: `${SEG * 100}%`,
+          left: `${(-a * seg * 100).toFixed(3)}%`,
+          width: `${seg * 100}%`,
           clipPath: `inset(0 ${pct(b)} 0 ${pct(a)})`,
         }}
       >
         <Face card={card} />
       </div>
-      {k + 1 < HALF && (
+      {k + 1 < seg / 2 && (
         <div className="cd-fill cd-3d">
-          <Strip card={card} side={side} k={k + 1} />
+          <Strip card={card} side={side} k={k + 1} seg={seg} />
         </div>
       )}
     </div>
@@ -128,6 +131,20 @@ export function CardDeal({
   useEffect(() => {
     settings.current = { columns, aspect, length, curl, headroom, footroom };
   });
+  // Decided on the client only (the strips are decoration, hidden from screen readers), so the server sends none
+  // and a phone never builds the fine set just to throw it away.
+  const [seg, setSeg] = useState(0);
+  const segRef = useRef(SEG_FINE);
+  useEffect(() => {
+    const mq = matchMedia(LITE_QUERY);
+    const pick = () => {
+      segRef.current = mq.matches ? SEG_LITE : SEG_FINE;
+      setSeg(segRef.current);
+    };
+    pick();
+    mq.addEventListener("change", pick);
+    return () => mq.removeEventListener("change", pick);
+  }, []);
 
   useEffect(() => {
     const sec = section.current!;
@@ -136,6 +153,20 @@ export function CardDeal({
     const light = pane.querySelector<HTMLDivElement>("[data-light]")!;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const n = els.length;
+    // Layers under the cards that read --p, --form and --pan. The variables go on them, not on the panel: set on the
+    // panel, every frame would restyle all the strips under it too.
+    const decor = [...pane.children].filter((c): c is HTMLElement => !c.classList.contains("cd-origin"));
+    // Only write what changed: a card that hasn't started or has landed costs nothing per frame.
+    const last = new WeakMap<HTMLElement, Record<string, string>>();
+    const put = (el: HTMLElement, name: string, value: string) => {
+      let m = last.get(el);
+      if (!m) last.set(el, (m = {}));
+      if (m[name] === value) return;
+      m[name] = value;
+      if (name.startsWith("--")) el.style.setProperty(name, value);
+      else (el.style as unknown as Record<string, string>)[name] = value;
+    };
+    const putDecor = (name: string, value: string) => decor.forEach((el) => put(el, name, value));
     let raf = 0;
     let then = performance.now();
     let P = -1;
@@ -197,7 +228,7 @@ export function CardDeal({
       const rect = sec.getBoundingClientRect();
       const target = reduced ? 1 : clamp(-rect.top / Math.max(1, rect.height - H));
       P = P < 0 ? target : P + (target - P) * (1 - Math.exp(-dt * 7));
-      pane.style.setProperty("--p", P.toFixed(4));
+      putDecor("--p", P.toFixed(4));
 
       // One card after another: each starts STEP after the last and takes FLIGHT to land.
       const START = 0.04;
@@ -205,7 +236,7 @@ export function CardDeal({
       const STEP = FLIGHT * 0.32;
       const pt = clamp((P - (START + FLIGHT * 0.8)) / (0.95 - (START + FLIGHT * 0.8)));
       const pan = overflow * smooth(pt);
-      pane.style.setProperty("--pan", pan.toFixed(1));
+      putDecor("--pan", pan.toFixed(1));
 
       let landed = 0;
       els.forEach((el, i) => {
@@ -225,38 +256,47 @@ export function CardDeal({
         const rx = 28 * v;
         const ry = -s * 62 * v ** 1.3;
         const rz = -s * 58 * v ** 1.2;
-        el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) rotateZ(${rz.toFixed(2)}deg)`;
-        el.style.visibility = t <= 0 ? "hidden" : "visible";
+        put(
+          el,
+          "transform",
+          `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) rotateZ(${rz.toFixed(2)}deg)`,
+        );
+        put(el, "visibility", t <= 0 ? "hidden" : "visible");
 
         // Curled on its inner edge, and still a little curled until it's down.
+        const half = segRef.current / 2;
         const bend = reduced ? 0 : curl * (1 - t) ** 1.2;
-        const inner = bend / HALF;
-        const outer = (bend * 0.08) / HALF;
+        const inner = bend / half;
+        const outer = (bend * 0.08) / half;
         const flat = bend < 0.25;
-        (el.children[0] as HTMLElement).style.visibility = flat ? "hidden" : "";
-        (el.children[1] as HTMLElement).style.visibility = flat ? "" : "hidden";
-        el.style.setProperty("--r", (s < 0 ? inner : outer).toFixed(3));
-        el.style.setProperty("--l", (s < 0 ? outer : inner).toFixed(3));
+        // Landed, the strips are taken out altogether, so their 3D layers don't stay alive on the GPU.
+        put(el.children[0] as HTMLElement, "display", flat ? "none" : "");
+        put(el.children[1] as HTMLElement, "visibility", flat ? "" : "hidden");
+        if (!flat) {
+          put(el, "--r", (s < 0 ? inner : outer).toFixed(2));
+          put(el, "--l", (s < 0 ? outer : inner).toFixed(2));
+        }
         const face = Math.cos((ry * Math.PI) / 180) * Math.cos((rx * Math.PI) / 180);
-        el.style.setProperty("--sh", (0.35 * (1 - face * face)).toFixed(3));
+        put(el, "--sh", (0.35 * (1 - face * face)).toFixed(3));
         const edge = Math.min(0.32, bend / 320).toFixed(3);
-        el.style.setProperty("--edge-r", s < 0 ? edge : "0");
-        el.style.setProperty("--edge-l", s < 0 ? "0" : edge);
+        put(el, "--edge-r", s < 0 ? edge : "0");
+        put(el, "--edge-l", s < 0 ? "0" : edge);
         // Filled with the light from the top right corner as it rises, drained back about as the next card lands.
-        el.style.setProperty(
+        put(
+          el,
           "--fill",
           (reduced ? 0 : smooth(clamp(t / 0.55)) * (1 - smooth(clamp((run - 0.95) / 0.4)))).toFixed(3),
         );
         landed += smooth(clamp((t - 0.6) / 0.4)) / n;
       });
-      pane.style.setProperty("--form", landed.toFixed(3));
+      putDecor("--form", landed.toFixed(3));
 
       // The light behind the grid follows the pointer, and rests in the middle of the grid when it's away.
       const k = 1 - Math.exp(-dt * 6);
       glow.x += (glow.tx - glow.x) * k;
       glow.y += (glow.ty - glow.y) * k;
-      light.style.setProperty("--gx", `${(W / 2 + glow.x).toFixed(1)}px`);
-      light.style.setProperty("--gy", `${(H / 2 + glow.y).toFixed(1)}px`);
+      put(light, "--gx", `${(W / 2 + glow.x).toFixed(0)}px`);
+      put(light, "--gy", `${(H / 2 + glow.y).toFixed(0)}px`);
 
       // Rest once the scroll has eased in and the light has caught up, or when off screen.
       const moving =
@@ -313,7 +353,7 @@ export function CardDeal({
       pane.removeEventListener("pointermove", onMove);
       pane.removeEventListener("pointerleave", onLeave);
     };
-  }, [cards.length]);
+  }, [cards.length, seg]);
 
   return (
     <section
@@ -343,9 +383,13 @@ export function CardDeal({
           {cards.map((card, i) => (
             <div key={i} data-card className="cd-card cd-3d" style={{ visibility: "hidden" }}>
               {/* Bent, the card is a chain of strips; flat, it's one face, so no seam shows along its edges. */}
-              <div className="cd-fill cd-3d">
-                <Strip card={card} side={1} k={0} />
-                <Strip card={card} side={-1} k={0} />
+              <div className="cd-fill cd-3d" style={{ display: "none" }}>
+                {seg > 0 && (
+                  <>
+                    <Strip card={card} side={1} k={0} seg={seg} />
+                    <Strip card={card} side={-1} k={0} seg={seg} />
+                  </>
+                )}
               </div>
               <div className="cd-fill cd-flat" style={{ visibility: "hidden" }}>
                 <Face card={card} />

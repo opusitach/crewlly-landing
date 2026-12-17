@@ -1576,6 +1576,15 @@ select:focus-visible {
   );
   mask-image: radial-gradient(circle at 100% 0%, #000 calc(var(--fill) * 150% - 40%), transparent calc(var(--fill) * 150%));
 }
+/* Phones and touch devices: a moving mask repaints every strip on every frame, so the light fades in instead,
+   which the GPU does without repainting anything. Same query as SEG_LITE in card-deal.tsx. */
+@media (max-width: 640px), (pointer: coarse) {
+  .cd-lit {
+    -webkit-mask-image: none;
+    mask-image: none;
+    opacity: var(--fill);
+  }
+}
 .cd-shade {
   pointer-events: none;
   background: var(--shade);
