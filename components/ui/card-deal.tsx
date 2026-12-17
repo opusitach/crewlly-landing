@@ -75,19 +75,17 @@ function Strip({ card, side, k, seg }: { card: DealCard; side: 1 | -1; k: number
   const b = 1 - a - 1 / seg;
   // Each strip overlaps its neighbours by a pixel, so no hairline shows between them.
   const pct = (v: number) => `calc(${(v * 100).toFixed(3)}% - 1px)`;
-  const turn =
-    side > 0
-      ? `rotateY(calc(var(--r) * ${k === 0 ? 0.5 : 1}deg))`
-      : `rotateY(calc(var(--l) * ${k === 0 ? -0.5 : -1}deg))`;
+  // Turned by the animation loop, which writes each strip's rotateY itself: this hinge's share of the bend on its side.
   return (
     <div
       className="cd-strip cd-3d"
+      data-hinge={side > 0 ? "r" : "l"}
+      data-mult={side > 0 ? (k === 0 ? 0.5 : 1) : k === 0 ? -0.5 : -1}
       style={{
         width: k === 0 ? `${100 / seg}%` : "100%",
         ...(side > 0
           ? { left: k === 0 ? "50%" : "100%", transformOrigin: "0 50%" }
           : { right: k === 0 ? "50%" : "100%", transformOrigin: "100% 50%" }),
-        transform: turn,
       }}
     >
       <div
@@ -167,6 +165,24 @@ export function CardDeal({
       else (el.style as unknown as Record<string, string>)[name] = value;
     };
     const putDecor = (name: string, value: string) => decor.forEach((el) => put(el, name, value));
+    const putAll = (list: HTMLElement[], name: string, value: string) => list.forEach((el) => put(el, name, value));
+    // Each card's moving parts, written one by one. Variables set on the card would be inherited by every node of
+    // every copy of its face (hundreds), and the browser would restyle all of them each frame; plain properties on
+    // these elements restyle only them. The bent strips and the flat face are kept apart, since only one shows.
+    const lite = segRef.current === SEG_LITE;
+    const partsOf = (root: Element) => {
+      const all = <T extends HTMLElement>(sel: string) => [...root.querySelectorAll<T>(sel)];
+      return { lit: all(".cd-lit"), shade: all(".cd-shade"), edgeR: all(".cd-edge-r"), edgeL: all(".cd-edge-l") };
+    };
+    const parts = els.map((el) => ({
+      bent: partsOf(el.children[0]),
+      flat: partsOf(el.children[1]),
+      strips: [...el.children[0].querySelectorAll<HTMLElement>(".cd-strip")].map((st) => ({
+        el: st,
+        right: st.dataset.hinge === "r",
+        mult: Number(st.dataset.mult),
+      })),
+    }));
     let raf = 0;
     let then = performance.now();
     let P = -1;
@@ -272,21 +288,29 @@ export function CardDeal({
         // Landed, the strips are taken out altogether, so their 3D layers don't stay alive on the GPU.
         put(el.children[0] as HTMLElement, "display", flat ? "none" : "");
         put(el.children[1] as HTMLElement, "visibility", flat ? "" : "hidden");
+        const part = parts[i];
+        const shown = flat ? part.flat : part.bent;
         if (!flat) {
-          put(el, "--r", (s < 0 ? inner : outer).toFixed(2));
-          put(el, "--l", (s < 0 ? outer : inner).toFixed(2));
+          const r = s < 0 ? inner : outer;
+          const l = s < 0 ? outer : inner;
+          part.strips.forEach((st) => put(st.el, "transform", `rotateY(${((st.right ? r : l) * st.mult).toFixed(2)}deg)`));
         }
         const face = Math.cos((ry * Math.PI) / 180) * Math.cos((rx * Math.PI) / 180);
-        put(el, "--sh", (0.35 * (1 - face * face)).toFixed(3));
+        putAll(shown.shade, "opacity", (0.35 * (1 - face * face)).toFixed(3));
         const edge = Math.min(0.32, bend / 320).toFixed(3);
-        put(el, "--edge-r", s < 0 ? edge : "0");
-        put(el, "--edge-l", s < 0 ? "0" : edge);
+        putAll(shown.edgeR, "opacity", s < 0 ? edge : "0");
+        putAll(shown.edgeL, "opacity", s < 0 ? "0" : edge);
         // Filled with the light from the top right corner as it rises, drained back about as the next card lands.
-        put(
-          el,
-          "--fill",
-          (reduced ? 0 : smooth(clamp(t / 0.55)) * (1 - smooth(clamp((run - 0.95) / 0.4)))).toFixed(3),
-        );
+        // Phones fade it in (no repaint); wider screens grow it from the corner through a mask.
+        const fill = reduced ? 0 : smooth(clamp(t / 0.55)) * (1 - smooth(clamp((run - 0.95) / 0.4)));
+        if (lite || fill <= 0) {
+          putAll(shown.lit, "opacity", lite ? fill.toFixed(3) : "0");
+        } else {
+          const mask = `radial-gradient(circle at 100% 0%, #000 ${(fill * 150 - 40).toFixed(1)}%, transparent ${(fill * 150).toFixed(1)}%)`;
+          putAll(shown.lit, "webkitMaskImage", mask);
+          putAll(shown.lit, "maskImage", mask);
+          putAll(shown.lit, "opacity", "1");
+        }
         landed += smooth(clamp((t - 0.6) / 0.4)) / n;
       });
       putDecor("--form", landed.toFixed(3));

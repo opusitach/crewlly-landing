@@ -1561,7 +1561,8 @@ select:focus-visible {
   overflow: hidden;
   border-radius: var(--radius);
 }
-/* The same face filled with the light, through a soft round mask anchored at the top right corner. */
+/* The same face filled with the light. card-deal.tsx writes its opacity (and, on wider screens, a round mask grown
+   from the top right corner) straight onto each copy, like the shading below, so nothing is inherited per frame. */
 .cd-lit {
   --deal-bg: var(--tint);
   --deal-ink: var(--tint-ink);
@@ -1569,36 +1570,22 @@ select:focus-visible {
   --deal-icon-bg: color-mix(in srgb, var(--tint-ink) 20%, transparent);
   --deal-icon-ink: var(--tint-ink);
   --deal-line: transparent;
-  -webkit-mask-image: radial-gradient(
-    circle at 100% 0%,
-    #000 calc(var(--fill) * 150% - 40%),
-    transparent calc(var(--fill) * 150%)
-  );
-  mask-image: radial-gradient(circle at 100% 0%, #000 calc(var(--fill) * 150% - 40%), transparent calc(var(--fill) * 150%));
-}
-/* Phones and touch devices: a moving mask repaints every strip on every frame, so the light fades in instead,
-   which the GPU does without repainting anything. Same query as SEG_LITE in card-deal.tsx. */
-@media (max-width: 640px), (pointer: coarse) {
-  .cd-lit {
-    -webkit-mask-image: none;
-    mask-image: none;
-    opacity: var(--fill);
-  }
+  opacity: 0;
 }
 .cd-shade {
   pointer-events: none;
   background: var(--shade);
-  opacity: var(--sh);
+  opacity: 0;
 }
 .cd-edge-r {
   pointer-events: none;
   background: linear-gradient(270deg, var(--shade), transparent 45%);
-  opacity: var(--edge-r);
+  opacity: 0;
 }
 .cd-edge-l {
   pointer-events: none;
   background: linear-gradient(90deg, var(--shade), transparent 45%);
-  opacity: var(--edge-l);
+  opacity: 0;
 }
 /* The light behind the grid: grows as the cards land, follows the pointer, shows through the gaps. */
 .cd-light {
