@@ -1,0 +1,18 @@
+node_modules
+.next
+out
+.git
+.claude
+*.tsbuildinfo
+.DS_Store
+npm-debug.log*
+
+# Secrets never go into the image: they are passed at runtime (compose env_file).
+.env
+.env.*
+!.env.example
+
+Dockerfile
+compose*.yaml
+docker-compose*.yml
+deploy
