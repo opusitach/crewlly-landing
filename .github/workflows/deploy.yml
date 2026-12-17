@@ -1,0 +1,83 @@
+# Push в main -> файлы копируются на сервер (rsync), docker compose пересобирает и перезапускает контейнер,
+# затем чистится мусор Docker: старые образы и build cache.
+#
+# Secrets репозитория (Settings -> Secrets and variables -> Actions):
+#   SSH_HOST         адрес сервера
+#   SSH_USER         пользователь (должен иметь доступ к docker)
+#   SSH_PRIVATE_KEY  приватный ключ, публичная часть в ~/.ssh/authorized_keys на сервере
+#   DEPLOY_PATH      папка проекта на сервере, например /opt/crewlly-landing (там же лежит .env)
+#   SSH_PORT         (необязательно) порт SSH, по умолчанию 22
+#   SSH_KNOWN_HOSTS  (необязательно) вывод `ssh-keyscan -p <port> <host>`; без него ключ сервера берётся при каждом запуске
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Два деплоя одновременно не идут: новый ждёт, пока закончится текущий.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+      TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          if [ -n "$SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$SSH_PORT" "${{ secrets.SSH_HOST }}" > ~/.ssh/known_hosts
+          fi
+          printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  Port %s\n  ServerAliveInterval 30\n' "$SSH_PORT" > ~/.ssh/config
+
+      - name: Upload files
+        # --delete убирает с сервера файлы, удалённые из репозитория;
+        # исключённые пути (.env и т.п.) он не трогает.
+        run: |
+          ssh "$TARGET" "mkdir -p '$DEPLOY_PATH'"
+          rsync -az --delete \
+            --include='.env.example' \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='node_modules/' \
+            --exclude='.next/' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            ./ "$TARGET:$DEPLOY_PATH/"
+
+      - name: Rebuild and restart
+        run: |
+          ssh "$TARGET" "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'SH'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+
+          docker compose build --pull
+          docker compose up -d --remove-orphans
+
+          # Старый образ crewlly-landing:latest после пересборки становится <none> -> удаляем.
+          docker image prune -f
+          # Build cache: удаляем всё, что не использовалось последние сутки.
+          # Свежий кеш остаётся, чтобы следующая сборка не качала npm-зависимости заново.
+          docker builder prune -f --filter until=24h
+
+          docker compose ps
+          docker system df
+          SH
